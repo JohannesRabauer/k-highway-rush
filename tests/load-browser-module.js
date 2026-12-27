@@ -24,6 +24,10 @@ const path = require('path');
 function loadBrowserModule(relativeJsPath, exportName, globals = {}) {
   const filePath = path.join(__dirname, '..', relativeJsPath);
   const source = fs.readFileSync(filePath, 'utf8');
+  // js/geo.js is a pure helper library: every module that gets THREE gets it too.
+  if (globals.THREE && !globals.Geo && exportName !== 'Geo') {
+    globals = Object.assign({ Geo: loadBrowserModule('js/geo.js', 'Geo', { THREE: globals.THREE }) }, globals);
+  }
   const paramNames = Object.keys(globals);
   const paramValues = paramNames.map(k => globals[k]);
   // eslint-disable-next-line no-new-func

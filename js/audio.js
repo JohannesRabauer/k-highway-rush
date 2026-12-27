@@ -5,9 +5,11 @@
 
 const Audio = (() => {
   let ctx = null;
-  let musicNodes = null;
+  let musicTimer = null;
   let musicGain = null;
   let sfxGain = null;
+  let runGain = null;   // music of the current run; silenced when the run ends
+  let engine = null;
   let muted = false;
 
   function getCtx() {
@@ -53,24 +55,28 @@ const Audio = (() => {
 
   // ---------- Init gains ----------
   function init() {
+    if (musicGain) return;
     const c = getCtx();
     musicGain = c.createGain();
-    musicGain.gain.value = 0.35;
+    musicGain.gain.value = muted ? 0 : 0.24;
     musicGain.connect(c.destination);
 
     sfxGain = c.createGain();
-    sfxGain.gain.value = 0.6;
+    sfxGain.gain.value = muted ? 0 : 0.6;
     sfxGain.connect(c.destination);
   }
 
   // ---------- Background Music ----------
   // Upbeat pop/dance loop using oscillators
   function startMusic() {
-    if (musicNodes) return;
+    if (musicTimer) return;
     resume();
     if (!musicGain) init();
 
     const c = getCtx();
+    const bus = c.createGain();
+    bus.connect(musicGain);
+    runGain = bus;
     const now = c.currentTime;
     const bpm = 128;
     const beat = 60 / bpm;
@@ -83,13 +89,9 @@ const Audio = (() => {
       [196.00, 246.94, 293.66], // G
     ];
 
-    musicNodes = [];
-
     const loopDuration = beat * 16; // 4 bars of 4/4
 
     function playLoop(startTime) {
-      const nodes = [];
-
       // Kick drum on beats 1 & 3
       for (let bar = 0; bar < 4; bar++) {
         for (let b of [0, 2]) {
@@ -101,9 +103,8 @@ const Audio = (() => {
           kOsc.frequency.exponentialRampToValueAtTime(40, t + 0.08);
           kGain.gain.setValueAtTime(0.7, t);
           kGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
-          kOsc.connect(kGain); kGain.connect(musicGain);
+          kOsc.connect(kGain); kGain.connect(bus);
           kOsc.start(t); kOsc.stop(t + 0.2);
-          nodes.push(kOsc, kGain);
         }
         // Snare on beats 2 & 4
         for (let b of [1, 3]) {
@@ -123,10 +124,9 @@ const Audio = (() => {
           const sOscGain = c.createGain();
           sOscGain.gain.setValueAtTime(0.15, t);
           sOscGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.1);
-          src.connect(sGain); sGain.connect(musicGain);
-          sOsc.connect(sOscGain); sOscGain.connect(musicGain);
+          src.connect(sGain); sGain.connect(bus);
+          sOsc.connect(sOscGain); sOscGain.connect(bus);
           src.start(t); sOsc.start(t); sOsc.stop(t + 0.1);
-          nodes.push(src, sGain, sOsc, sOscGain);
         }
         // Hi-hat every 8th note
         for (let step = 0; step < 8; step++) {
@@ -142,9 +142,8 @@ const Audio = (() => {
           const hGain = c.createGain();
           hGain.gain.setValueAtTime(0.18, t);
           hGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.04);
-          hSrc.connect(hFilter); hFilter.connect(hGain); hGain.connect(musicGain);
+          hSrc.connect(hFilter); hFilter.connect(hGain); hGain.connect(bus);
           hSrc.start(t);
-          nodes.push(hSrc, hFilter, hGain);
         }
       }
 
@@ -166,9 +165,8 @@ const Audio = (() => {
             const filter = c.createBiquadFilter();
             filter.type = 'lowpass';
             filter.frequency.value = 1800;
-            cOsc.connect(filter); filter.connect(cGain); cGain.connect(musicGain);
+            cOsc.connect(filter); filter.connect(cGain); cGain.connect(bus);
             cOsc.start(t); cOsc.stop(t + 4 * beat);
-            nodes.push(cOsc, cGain, filter);
           }
         });
       }
@@ -191,9 +189,8 @@ const Audio = (() => {
         const bFilter = c.createBiquadFilter();
         bFilter.type = 'lowpass';
         bFilter.frequency.value = 400;
-        bOsc.connect(bFilter); bFilter.connect(bGain); bGain.connect(musicGain);
+        bOsc.connect(bFilter); bFilter.connect(bGain); bGain.connect(bus);
         bOsc.start(t); bOsc.stop(t + beat * 2);
-        nodes.push(bOsc, bGain, bFilter);
       });
 
       // Lead melody (simple pop hook)
@@ -212,39 +209,68 @@ const Audio = (() => {
         mOsc.frequency.value = freq;
         mGain.gain.setValueAtTime(0.09, t);
         mGain.gain.exponentialRampToValueAtTime(0.0001, t + beat * 0.9);
-        mOsc.connect(mGain); mGain.connect(musicGain);
+        mOsc.connect(mGain); mGain.connect(bus);
         mOsc.start(t); mOsc.stop(t + beat);
-        nodes.push(mOsc, mGain);
       });
 
-      return { nodes, endTime: startTime + loopDuration };
+      return startTime + loopDuration;
     }
 
-    let loopState = playLoop(now);
-    musicNodes = loopState.nodes;
-
-    // Keep looping
-    function scheduleNextLoop() {
-      const remaining = (loopState.endTime - getCtx().currentTime) * 1000 - 100;
-      if (remaining < 0) {
-        loopState = playLoop(getCtx().currentTime);
-        musicNodes = loopState.nodes;
-        setTimeout(scheduleNextLoop, (loopState.endTime - getCtx().currentTime) * 1000 - 100);
-      } else {
-        setTimeout(() => {
-          if (!musicNodes) return;
-          loopState = playLoop(loopState.endTime);
-          musicNodes = loopState.nodes;
-          scheduleNextLoop();
-        }, remaining);
-      }
-    }
-    scheduleNextLoop();
+    // The next bars are queued shortly before the current ones end. The clock of
+    // the audio context also stands still in a pause, so nothing piles up.
+    let endTime = playLoop(now + 0.05);
+    musicTimer = setInterval(() => {
+      if (endTime - c.currentTime < 1.5) endTime = playLoop(Math.max(endTime, c.currentTime));
+    }, 500);
   }
 
   function stopMusic() {
-    musicNodes = null; // Nodes will naturally stop; we just stop rescheduling
+    clearInterval(musicTimer);
+    musicTimer = null;
+    if (!runGain) return;
+    // Bars that are already queued must not play on into the next run.
+    const bus = runGain;
+    bus.gain.setTargetAtTime(0, getCtx().currentTime, 0.08);
+    setTimeout(() => bus.disconnect(), 600);
+    runGain = null;
   }
+
+  // ---------- Engine hum ----------
+  function startEngine() {
+    if (engine) return;
+    if (!sfxGain) init();
+    const c = getCtx();
+    const gain = c.createGain(), filter = c.createBiquadFilter();
+    gain.gain.value = 0;
+    filter.type = 'lowpass';
+    filter.frequency.value = 320;
+    filter.connect(gain); gain.connect(sfxGain);
+    const tones = [1, 1.51].map(ratio => {
+      const o = c.createOscillator();
+      o.type = 'sawtooth';
+      o.frequency.value = 50 * ratio;
+      o.connect(filter); o.start();
+      return { o, ratio };
+    });
+    engine = { gain, filter, tones };
+  }
+  function setEngine(speed, boost) {
+    if (!engine) return;
+    const t = getCtx().currentTime;
+    engine.tones.forEach(({ o, ratio }) => o.frequency.setTargetAtTime((38 + speed * 1.1) * ratio, t, 0.08));
+    engine.filter.frequency.setTargetAtTime(260 + speed * 5 + boost * 700, t, 0.1);
+    engine.gain.gain.setTargetAtTime(0.09 + boost * 0.08, t, 0.1);
+  }
+  function stopEngine() {
+    if (!engine) return;
+    const e = engine, t = getCtx().currentTime;
+    e.gain.gain.setTargetAtTime(0, t, 0.06);
+    e.tones.forEach(({ o }) => o.stop(t + 0.5));
+    engine = null;
+  }
+
+  // Pause freezes music and engine exactly where they are.
+  function suspend() { if (ctx && ctx.state === 'running') ctx.suspend(); }
 
   // ---------- SFX ----------
   function sfxAccelerate() {
@@ -305,8 +331,8 @@ const Audio = (() => {
     osc('sine', 50, now, 0.8, 0.9);
     // Noise burst
     noise(now, 0.5, 0.7);
-    // Metal crunch (several short tones)
-    [200, 340, 490, 680].forEach((f, i) => osc('sawtooth', f, now + i * 0.03, 0.15, 0.3));
+    // Cartoon "boing" on top
+    [300, 420, 260, 360].forEach((f, i) => osc('triangle', f, now + 0.12 + i * 0.11, 0.18, 0.3));
   }
 
   function sfxNewRecord() {
@@ -321,9 +347,40 @@ const Audio = (() => {
     });
   }
 
+  // All short sounds below are lists of [wave, frequency, delay, duration, volume].
+  function play(tones) {
+    if (muted) return;
+    resume();
+    if (!sfxGain) init();
+    const now = getCtx().currentTime;
+    tones.forEach(([type, f, delay, dur, vol]) => osc(type, f, now + delay, dur, vol));
+  }
+  // Coins in a row climb up the scale.
+  const SCALE = [0, 2, 4, 7, 9, 12, 14, 16];
+  function sfxCoin(step) {
+    const f = 880 * Math.pow(2, SCALE[Math.min(step, SCALE.length - 1)] / 12);
+    play([['sine', f, 0, 0.1, 0.22], ['sine', f * 1.5, 0.05, 0.16, 0.18]]);
+  }
+  function sfxNearMiss(combo) {
+    const f = 520 + Math.min(combo, 6) * 70;
+    play([['triangle', f, 0, 0.12, 0.3], ['triangle', f * 1.33, 0.07, 0.18, 0.28]]);
+  }
+  function sfxPower() { play([392, 523.25, 659.25, 880].map((f, i) => ['triangle', f, i * 0.06, 0.2, 0.28])); }
+  function sfxMission() { play([523.25, 659.25, 783.99, 659.25, 1046.5].map((f, i) => ['triangle', f, i * 0.09, 0.24, 0.3])); }
+  function sfxFull() { play([['sine', 660, 0, 0.12, 0.2], ['sine', 990, 0.1, 0.2, 0.2]]); }
+  function sfxClick() { play([['sine', 520, 0, 0.06, 0.14]]); }
+  function sfxDenied() { play([['triangle', 220, 0, 0.12, 0.2], ['triangle', 175, 0.1, 0.16, 0.2]]); }
+  function sfxBuy() { play([659.25, 783.99, 1046.5, 1318.5].map((f, i) => ['sine', f, i * 0.07, 0.25, 0.26])); }
+  function sfxShield() { play([['square', 180, 0, 0.12, 0.25], ['sine', 900, 0.03, 0.3, 0.25], ['sine', 1350, 0.08, 0.35, 0.18]]); }
+  function sfxNitro() {
+    if (muted) return;
+    play([['sawtooth', 110, 0, 0.5, 0.25]]);
+    noise(getCtx().currentTime, 0.9, 0.28);
+  }
+
   function setMuted(val) {
     muted = val;
-    if (musicGain) musicGain.gain.value = muted ? 0 : 0.35;
+    if (musicGain) musicGain.gain.value = muted ? 0 : 0.24;
     if (sfxGain) sfxGain.gain.value = muted ? 0 : 0.6;
   }
 
@@ -337,6 +394,9 @@ const Audio = (() => {
     sfxPassingCar,
     sfxCrash,
     sfxNewRecord,
+    sfxCoin, sfxNearMiss, sfxPower, sfxMission, sfxFull, sfxClick, sfxDenied, sfxBuy, sfxShield, sfxNitro,
+    startEngine, setEngine, stopEngine,
+    suspend,
     setMuted,
     get muted() { return muted; }
   };
