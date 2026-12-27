@@ -410,7 +410,7 @@ kbd { font: 700 1.1em var(--sign); border: 2px solid var(--ink); border-radius: 
 /* ---- Landscape: menu on one side, car on the other ---- */
 @media (min-aspect-ratio: 21/20) {
   #screen-start .col { width: min(44%, 460px); padding: 0; justify-content: center; gap: clamp(14px, 4vh, 30px); margin-left: clamp(0px, 3vw, 60px); }
-  .game-title { font-size: clamp(2rem, 6.4vw, 5rem); }
+  .game-title { font-size: clamp(2rem, min(6.4vw, 11.5vh), 5rem); }
   .game-title span { display: block; }
   .side { align-items: center; justify-content: flex-end; padding-right: clamp(16px, 5vw, 90px); }
   .side .col { width: min(44%, 420px); }
@@ -447,6 +447,11 @@ kbd { font: 700 1.1em var(--sign); border: 2px solid var(--ink); border-radius: 
   .side .screen-title { display: none; }
   .side .col { gap: 10px; padding-top: 10px; }
   #screen-start .missions, .gameover-container .missions { display: none; }
+}
+
+/* ---- Short desktop windows: the missions would push the title off the screen ---- */
+@media (max-height: 620px) and (min-aspect-ratio: 21/20) {
+  #screen-start .missions { display: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {
